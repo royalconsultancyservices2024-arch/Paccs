@@ -1,0 +1,1100 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Helper Primitives
+    // ---------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedEmail() && request.auth.token.email == 'royalconsultancyservices2024@gmail.com';
+    }
+
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerifiedEmail() && userDocExists() && userDoc().role == 'admin' && userDoc().status == 'active'
+      );
+    }
+
+    function isActiveStaffOrAdmin() {
+      return isBootstrapAdmin() || (
+        isVerifiedEmail() && userDocExists() &&
+        (userDoc().role == 'admin' || userDoc().role == 'staff') &&
+        userDoc().status == 'active'
+      );
+    }
+
+    function canManageScaleOfFinance() {
+      return isAdmin() || (
+        isActiveStaffOrAdmin() && userDoc().canManageScaleOfFinance == true
+      );
+    }
+
+    function canApproveLoans() {
+      return isAdmin() || (
+        isActiveStaffOrAdmin() && userDoc().canApproveLoans == true
+      );
+    }
+
+    function canSanctionLoans() {
+      return isAdmin() || (
+        isActiveStaffOrAdmin() && userDoc().canSanctionLoans == true
+      );
+    }
+
+    function canIssueLoans() {
+      return isAdmin() || (
+        isActiveStaffOrAdmin() && userDoc().canIssueLoans == true
+      );
+    }
+
+    function isOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isReqString(data, key, minLen, maxLen) {
+      return (key in data) && data[key] is string && data[key].size() >= minLen && data[key].size() <= maxLen;
+    }
+
+    function isOptBool(data, key) {
+      return !(key in data) || (data[key] is bool);
+    }
+
+    function isOptNumber(data, key) {
+      return !(key in data) || (data[key] is number);
+    }
+
+    // ---------------------------------------------------------
+    // Entity Validation Blueprints
+    // ---------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'employeeCode', 'role', 'status',
+          'canApproveLoans', 'canSanctionLoans', 'canIssueLoans',
+          'canManageScaleOfFinance', 'canExportData',
+          'preferredLanguage', 'preferredTypingMode', 'preferredNameDisplay', 'preferredReportLanguage',
+          'inviteId', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && isReqString(data, 'uid', 1, 128)
+        && isReqString(data, 'email', 3, 200)
+        && isReqString(data, 'displayName', 1, 120)
+        && isOptString(data, 'employeeCode', 40)
+        && data.role in ['admin', 'staff', 'pending']
+        && data.status in ['active', 'inactive']
+        && isOptBool(data, 'canApproveLoans')
+        && isOptBool(data, 'canSanctionLoans')
+        && isOptBool(data, 'canIssueLoans')
+        && isOptBool(data, 'canManageScaleOfFinance')
+        && isOptBool(data, 'canExportData')
+        && (!('preferredLanguage' in data) || data.preferredLanguage in ['en', 'ta', 'tanglish'])
+        && (!('preferredTypingMode' in data) || data.preferredTypingMode in ['en', 'ta', 'tanglish'])
+        && (!('preferredNameDisplay' in data) || data.preferredNameDisplay in ['ta', 'en', 'both'])
+        && (!('preferredReportLanguage' in data) || data.preferredReportLanguage in ['en', 'ta', 'bilingual'])
+        && isOptString(data, 'inviteId', 128)
+        && isReqString(data, 'createdAt', 1, 60)
+        && isReqString(data, 'updatedAt', 1, 60)
+        && isOptString(data, 'createdBy', 128);
+    }
+
+    function matchesActiveInvite(data) {
+      return ('inviteId' in data)
+        && isValidId(data.inviteId)
+        && exists(/databases/$(database)/documents/staffInvites/$(data.inviteId))
+        && get(/databases/$(database)/documents/staffInvites/$(data.inviteId)).data.email == request.auth.token.email
+        && get(/databases/$(database)/documents/staffInvites/$(data.inviteId)).data.status == 'active'
+        && data.role == get(/databases/$(database)/documents/staffInvites/$(data.inviteId)).data.role
+        && data.status == 'active';
+    }
+
+    function isValidStaffInvite(data) {
+      return data.keys().hasAll(['email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'email', 'displayName', 'employeeCode', 'role', 'status',
+          'canApproveLoans', 'canSanctionLoans', 'canIssueLoans',
+          'canManageScaleOfFinance', 'canExportData',
+          'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && isReqString(data, 'email', 3, 200)
+        && isReqString(data, 'displayName', 1, 120)
+        && isOptString(data, 'employeeCode', 40)
+        && data.role in ['admin', 'staff']
+        && data.status in ['active', 'inactive']
+        && isOptBool(data, 'canApproveLoans')
+        && isOptBool(data, 'canSanctionLoans')
+        && isOptBool(data, 'canIssueLoans')
+        && isOptBool(data, 'canManageScaleOfFinance')
+        && isOptBool(data, 'canExportData')
+        && isReqString(data, 'createdAt', 1, 60)
+        && isReqString(data, 'updatedAt', 1, 60)
+        && isOptString(data, 'createdBy', 128);
+    }
+
+    function isValidSocietySettings(data) {
+      return data.keys().hasAll(['societyName', 'societyCode', 'loanAccountPrefix', 'sanctionOrderPrefix', 'nextLoanSequence', 'updatedAt'])
+        && data.keys().hasOnly([
+          'societyName', 'societyNameTa', 'societyCode', 'registrationNo', 'address', 'addressTa',
+          'stateName', 'taluk', 'talukTa', 'district', 'districtTa',
+          'districtId', 'talukId', 'dccbBranch', 'loanAccountPrefix', 'sanctionOrderPrefix', 'nextLoanSequence',
+          'defaultLoanPeriodMonths', 'calculationRules', 'languageSettings', 'updatedAt', 'updatedBy'
+        ])
+        && isReqString(data, 'societyName', 2, 200)
+        && isOptString(data, 'societyNameTa', 240)
+        && isReqString(data, 'societyCode', 2, 40)
+        && isOptString(data, 'registrationNo', 80)
+        && isOptString(data, 'address', 300)
+        && isOptString(data, 'addressTa', 350)
+        && isOptString(data, 'stateName', 80)
+        && isOptString(data, 'taluk', 120)
+        && isOptString(data, 'talukTa', 180)
+        && isOptString(data, 'district', 120)
+        && isOptString(data, 'districtTa', 180)
+        && isOptString(data, 'districtId', 64)
+        && isOptString(data, 'talukId', 64)
+        && isOptString(data, 'dccbBranch', 120)
+        && isReqString(data, 'loanAccountPrefix', 1, 20)
+        && isReqString(data, 'sanctionOrderPrefix', 1, 20)
+        && data.nextLoanSequence is number && data.nextLoanSequence >= 1
+        && isOptNumber(data, 'defaultLoanPeriodMonths')
+        && (!('calculationRules' in data) || data.calculationRules is map)
+        && (!('languageSettings' in data) || data.languageSettings is map)
+        && isReqString(data, 'updatedAt', 1, 60)
+        && isOptString(data, 'updatedBy', 128);
+    }
+
+    function isValidCrop(data) {
+      return data.keys().hasAll(['cropCode', 'cropName', 'cropCategory', 'defaultUnit', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['cropCode', 'cropName', 'cropNameTa', 'cropCategory', 'defaultUnit', 'status', 'createdAt', 'updatedAt', 'createdBy'])
+        && isReqString(data, 'cropCode', 1, 30)
+        && isReqString(data, 'cropName', 1, 120)
+        && isOptString(data, 'cropNameTa', 160)
+        && isReqString(data, 'cropCategory', 1, 80)
+        && data.defaultUnit in ['Acre', 'Hectare', 'Cent']
+        && data.status in ['Active', 'Inactive']
+        && isReqString(data, 'createdAt', 1, 60)
+        && isReqString(data, 'updatedAt', 1, 60)
+        && isOptString(data, 'createdBy', 128);
+    }
+
+    function isValidSeason(data) {
+      return data.keys().hasAll(['seasonCode', 'seasonName', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['seasonCode', 'seasonName', 'seasonNameTa', 'startMonth', 'endMonth', 'status', 'createdAt', 'updatedAt', 'createdBy'])
+        && isReqString(data, 'seasonCode', 1, 30)
+        && isReqString(data, 'seasonName', 1, 80)
+        && isOptString(data, 'seasonNameTa', 120)
+        && isOptString(data, 'startMonth', 30)
+        && isOptString(data, 'endMonth', 30)
+        && data.status in ['Active', 'Inactive']
+        && isReqString(data, 'createdAt', 1, 60)
+        && isReqString(data, 'updatedAt', 1, 60)
+        && isOptString(data, 'createdBy', 128);
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll([
+          'memberNumber', 'mobileNumber',
+          'village', 'taluk', 'district', 'membershipDate', 'membershipStatus',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'memberNumber', 'memberName', 'memberNameTa',
+          'fatherOrHusbandName', 'fatherOrHusbandNameTa', 'dob', 'gender',
+          'mobileNumber', 'doorNumber', 'streetName', 'streetNameTa',
+          'postOffice', 'postOfficeTa', 'pinCode', 'address', 'addressTa',
+          'stateName', 'villageId', 'talukId', 'districtId',
+          'villageNameTa', 'talukNameTa', 'districtNameTa', 'village', 'taluk', 'district',
+          'membershipDate', 'membershipStatus', 'aadhaarNumber', 'dccbAccountNumber',
+          'panNumber', 'rationCardNumber', 'remarks', 'isDemoData',
+          'createdAt', 'updatedAt', 'createdBy', 'updatedBy'
+        ])
+        && isReqString(data, 'memberNumber', 1, 40)
+        && isOptString(data, 'memberName', 150)
+        && isOptString(data, 'memberNameTa', 200)
+        && (isReqString(data, 'memberName', 1, 150) || isReqString(data, 'memberNameTa', 1, 200))
+        && isOptString(data, 'fatherOrHusbandName', 150)
+        && isOptString(data, 'fatherOrHusbandNameTa', 200)
+        && (isReqString(data, 'fatherOrHusbandName', 1, 150) || isReqString(data, 'fatherOrHusbandNameTa', 1, 200))
+        && isOptString(data, 'dob', 20)
+        && (!('gender' in data) || data.gender in ['Male', 'Female', 'Other'])
+        && isReqString(data, 'mobileNumber', 10, 15)
+        && isOptString(data, 'doorNumber', 60)
+        && isOptString(data, 'streetName', 160)
+        && isOptString(data, 'streetNameTa', 220)
+        && isOptString(data, 'postOffice', 120)
+        && isOptString(data, 'postOfficeTa', 180)
+        && isOptString(data, 'pinCode', 10)
+        && isOptString(data, 'address', 300)
+        && isOptString(data, 'addressTa', 350)
+        && isOptString(data, 'stateName', 80)
+        && isOptString(data, 'villageId', 64)
+        && isOptString(data, 'talukId', 64)
+        && isOptString(data, 'districtId', 64)
+        && isOptString(data, 'villageNameTa', 220)
+        && isOptString(data, 'talukNameTa', 180)
+        && isOptString(data, 'districtNameTa', 180)
+        && isReqString(data, 'village', 1, 160)
+        && isReqString(data, 'taluk', 1, 120)
+        && isReqString(data, 'district', 1, 120)
+        && isReqString(data, 'membershipDate', 1, 20)
+        && data.membershipStatus in ['Active', 'Inactive', 'Suspended']
+        && isOptString(data, 'aadhaarNumber', 20)
+        && isOptString(data, 'dccbAccountNumber', 40)
+        && isOptString(data, 'panNumber', 20)
+        && isOptString(data, 'rationCardNumber', 30)
+        && isOptString(data, 'remarks', 500)
+        && isOptBool(data, 'isDemoData')
+        && isReqString(data, 'createdAt', 1, 60)
+        && isReqString(data, 'updatedAt', 1, 60)
+        && isOptString(data, 'createdBy', 128)
+        && isOptString(data, 'updatedBy', 128);
+    }
+
+    function isValidLandRecord(data) {
+      return data.keys().hasAll([
+          'memberId', 'memberNumber', 'surveyNumber', 'pattaNumber',
+          'village', 'totalLandExtent', 'extentUnit', 'cultivableArea', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'memberId', 'memberNumber', 'memberName', 'memberNameTa', 'surveyNumber', 'subdivisionNumber',
+          'pattaNumber', 'stateName', 'villageId', 'talukId', 'districtId',
+          'villageNameTa', 'talukNameTa', 'districtNameTa', 'village', 'taluk', 'district',
+          'ownershipType', 'landOwnerName', 'landOwnerNameTa',
+          'totalLandExtent', 'extentUnit', 'totalExtentAcres', 'cultivableArea',
+          'cultivableAreaAcres', 'irrigationType', 'soilType', 'landClassification',
+          'referenceNumber', 'remarks', 'status', 'isDemoData',
+          'createdAt', 'updatedAt', 'createdBy', 'updatedBy'
+        ])
+        && isValidId(data.memberId)
+        && isReqString(data, 'memberNumber', 1, 40)
+        && isOptString(data, 'memberName', 150)
+        && isOptString(data, 'memberNameTa', 200)
+        && (isReqString(data, 'memberName', 1, 150) || isReqString(data, 'memberNameTa', 1, 200))
+        && isReqString(data, 'surveyNumber', 1, 60)
+        && isOptString(data, 'subdivisionNumber', 40)
+        && isReqString(data, 'pattaNumber', 1, 60)
+        && isOptString(data, 'stateName', 80)
+        && isOptString(data, 'villageId', 64)
+        && isOptString(data, 'talukId', 64)
+        && isOptString(data, 'districtId', 64)
+        && isOptString(data, 'villageNameTa', 220)
+        && isOptString(data, 'talukNameTa', 180)
+        && isOptString(data, 'districtNameTa', 180)
+        && isReqString(data, 'village', 1, 160)
+        && isOptString(data, 'taluk', 120)
+        && isOptString(data, 'district', 120)
+        && (!('ownershipType' in data) || data.ownershipType in ['Self Owned', 'Joint Patta', 'Leased / Tenant', 'Ancestral'])
+        && isOptString(data, 'landOwnerName', 150)
+        && isOptString(data, 'landOwnerNameTa', 200)
+        && data.totalLandExtent is number && data.totalLandExtent > 0
+        && data.extentUnit in ['Acre', 'Hectare', 'Cent']
+        && isOptNumber(data, 'totalExtentAcres')
+        && data.cultivableArea is number && data.cultivableArea >= 0 && data.cultivableArea <= data.totalLandExtent
+        && isOptNumber(data, 'cultivableAreaAcres')
+        && isOptString(data, 'irrigationType', 80)
+        && isOptString(data, 'soilType', 80)
+        && isOptString(data, 'landClassification', 80)
+        && isOptString(data, 'referenceNumber', 80)
+        && isOptString(data, 'remarks', 500)
+        && data.status in ['Active', 'Inactive']
+        && isOptBool(data, 'isDemoData')
+        && isReqString(data, 'createdAt', 1, 60)
+        && isReqString(data, 'updatedAt', 1, 60)
+        && isOptString(data, 'createdBy', 128)
+        && isOptString(data, 'updatedBy', 128);
+    }
+
+    function isValidCultivationRecord(data) {
+      return data.keys().hasAll([
+          'memberId', 'landRecordId', 'cropName', 'seasonName', 'financialYear',
+          'cultivatedArea', 'areaUnit', 'cultivationDate', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'memberId', 'memberNumber', 'memberName', 'memberNameTa', 'landRecordId', 'surveyNumber',
+          'subdivisionNumber', 'pattaNumber', 'stateName', 'villageId', 'talukId', 'districtId',
+          'villageNameTa', 'talukNameTa', 'districtNameTa', 'village', 'taluk', 'district',
+          'cropName', 'cropNameTa', 'cropCategory', 'seasonName', 'seasonNameTa', 'financialYear',
+          'cultivatedArea', 'areaUnit', 'cultivatedAreaAcres', 'irrigationType',
+          'cultivationDate', 'overrideApproved', 'overrideReason', 'remarks',
+          'status', 'isDemoData', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'
+        ])
+        && isValidId(data.memberId)
+        && isValidId(data.landRecordId)
+        && isOptString(data, 'memberNumber', 40)
+        && isOptString(data, 'memberName', 150)
+        && isOptString(data, 'memberNameTa', 200)
+        && isOptString(data, 'surveyNumber', 60)
+        && isOptString(data, 'subdivisionNumber', 40)
+        && isOptString(data, 'pattaNumber', 60)
+        && isOptString(data, 'stateName', 80)
+        && isOptString(data, 'villageId', 64)
+        && isOptString(data, 'talukId', 64)
+        && isOptString(data, 'districtId', 64)
+        && isOptString(data, 'villageNameTa', 220)
+        && isOptString(data, 'talukNameTa', 180)
+        && isOptString(data, 'districtNameTa', 180)
+        && isOptString(data, 'village', 160)
+        && isOptString(data, 'taluk', 120)
+        && isOptString(data, 'district', 120)
+        && isReqString(data, 'cropName', 1, 120)
+        && isOptString(data, 'cropNameTa', 160)
+        && isOptString(data, 'cropCategory', 80)
+        && isReqString(data, 'seasonName', 1, 80)
+        && isOptString(data, 'seasonNameTa', 120)
+        && isReqString(data, 'financialYear', 4, 20)
+        && data.cultivatedArea is number && data.cultivatedArea > 0
+        && data.areaUnit in ['Acre', 'Hectare', 'Cent']
+        && isOptNumber(data, 'cultivatedAreaAcres')
+        && isOptString(data, 'irrigationType', 80)
+        && isReqString(data, 'cultivationDate', 1, 20)
+        && isOptBool(data, 'overrideApproved')
+        && isOptString(data, 'overrideReason', 300)
+        && isOptString(data, 'remarks', 500)
+        && data.status in ['Active', 'Inactive']
+        && isOptBool(data, 'isDemoData')
+        && isReqString(data, 'createdAt', 1, 60)
+        && isReqString(data, 'updatedAt', 1, 60)
+        && isOptString(data, 'createdBy', 128)
+        && isOptString(data, 'updatedBy', 128);
+    }
+
+    function isValidScaleOfFinance(data) {
+      return data.keys().hasAll([
+          'cropName', 'seasonName', 'financialYear', 'district', 'unitOfArea',
+          'amountPerUnit', 'effectiveFrom', 'effectiveTo', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'cropName', 'cropNameTa', 'cropCategory', 'seasonName', 'seasonNameTa', 'financialYear',
+          'district', 'districtNameTa', 'paccsName', 'unitOfArea', 'amountPerUnit', 'effectiveFrom', 'effectiveTo',
+          'approvalReference', 'remarks', 'status', 'isDemoData',
+          'createdAt', 'updatedAt', 'createdBy', 'updatedBy'
+        ])
+        && isReqString(data, 'cropName', 1, 120)
+        && isOptString(data, 'cropNameTa', 160)
+        && isOptString(data, 'cropCategory', 80)
+        && isReqString(data, 'seasonName', 1, 80)
+        && isOptString(data, 'seasonNameTa', 120)
+        && isReqString(data, 'financialYear', 4, 20)
+        && isReqString(data, 'district', 1, 100)
+        && isOptString(data, 'districtNameTa', 180)
+        && isOptString(data, 'paccsName', 200)
+        && data.unitOfArea in ['Acre', 'Hectare', 'Cent']
+        && data.amountPerUnit is number && data.amountPerUnit > 0
+        && isReqString(data, 'effectiveFrom', 1, 20)
+        && isReqString(data, 'effectiveTo', 1, 20)
+        && isOptString(data, 'approvalReference', 120)
+        && isOptString(data, 'remarks', 500)
+        && data.status in ['Active', 'Inactive']
+        && isOptBool(data, 'isDemoData')
+        && isReqString(data, 'createdAt', 1, 60)
+        && isReqString(data, 'updatedAt', 1, 60)
+        && isOptString(data, 'createdBy', 128)
+        && isOptString(data, 'updatedBy', 128);
+    }
+
+    function isValidGuarantor(data) {
+      return data.keys().hasAll([
+          'guarantorNumber', 'mobileNumber',
+          'guarantorStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'guarantorNumber', 'guarantorName', 'guarantorNameTa',
+          'fatherOrHusbandName', 'fatherOrHusbandNameTa', 'dob', 'gender',
+          'mobileNumber', 'doorNumber', 'streetName', 'streetNameTa',
+          'postOffice', 'postOfficeTa', 'pinCode', 'address', 'addressTa',
+          'stateName', 'villageId', 'talukId', 'districtId',
+          'villageNameTa', 'talukNameTa', 'districtNameTa', 'village', 'taluk', 'district',
+          'aadhaarNumber', 'dccbAccountNumber', 'panNumber', 'rationCardNumber',
+          'relationshipWithBorrower', 'isMember', 'linkedMemberId', 'linkedMemberNumber',
+          'guarantorStatus', 'remarks', 'isDemoData',
+          'createdAt', 'updatedAt', 'createdBy', 'updatedBy'
+        ])
+        && isReqString(data, 'guarantorNumber', 1, 40)
+        && isOptString(data, 'guarantorName', 150)
+        && isOptString(data, 'guarantorNameTa', 200)
+        && (isReqString(data, 'guarantorName', 1, 150) || isReqString(data, 'guarantorNameTa', 1, 200))
+        && isOptString(data, 'fatherOrHusbandName', 150)
+        && isOptString(data, 'fatherOrHusbandNameTa', 200)
+        && (isReqString(data, 'fatherOrHusbandName', 1, 150) || isReqString(data, 'fatherOrHusbandNameTa', 1, 200))
+        && isOptString(data, 'dob', 20)
+        && (!('gender' in data) || data.gender in ['Male', 'Female', 'Other'])
+        && isReqString(data, 'mobileNumber', 10, 15)
+        && isOptString(data, 'doorNumber', 60)
+        && isOptString(data, 'streetName', 160)
+        && isOptString(data, 'streetNameTa', 220)
+        && isOptString(data, 'postOffice', 120)
+        && isOptString(data, 'postOfficeTa', 180)
+        && isOptString(data, 'pinCode', 10)
+        && isOptString(data, 'address', 300)
+        && isOptString(data, 'addressTa', 350)
+        && isOptString(data, 'stateName', 80)
+        && isOptString(data, 'villageId', 64)
+        && isOptString(data, 'talukId', 64)
+        && isOptString(data, 'districtId', 64)
+        && isOptString(data, 'villageNameTa', 220)
+        && isOptString(data, 'talukNameTa', 180)
+        && isOptString(data, 'districtNameTa', 180)
+        && isOptString(data, 'village', 160)
+        && isOptString(data, 'taluk', 120)
+        && isOptString(data, 'district', 120)
+        && isOptString(data, 'aadhaarNumber', 20)
+        && isOptString(data, 'dccbAccountNumber', 40)
+        && isOptString(data, 'panNumber', 20)
+        && isOptString(data, 'rationCardNumber', 30)
+        && isOptString(data, 'relationshipWithBorrower', 80)
+        && isOptBool(data, 'isMember')
+        && isOptString(data, 'linkedMemberId', 128)
+        && isOptString(data, 'linkedMemberNumber', 40)
+        && data.guarantorStatus in ['Active', 'Inactive']
+        && isOptString(data, 'remarks', 500)
+        && isOptBool(data, 'isDemoData')
+        && isReqString(data, 'createdAt', 1, 60)
+        && isReqString(data, 'updatedAt', 1, 60)
+        && isOptString(data, 'createdBy', 128)
+        && isOptString(data, 'updatedBy', 128);
+    }
+
+    function isValidLoanApplication(data) {
+      return data.keys().hasAll([
+          'applicationNumber', 'applicationDate', 'memberId', 'memberNumber',
+          'financialYear', 'seasonName', 'cropName', 'calculatedEligibleAmount',
+          'requestedLoanAmount', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'applicationNumber', 'applicationDate', 'memberId', 'memberNumber', 'memberName', 'memberNameTa',
+          'applicantStateName', 'applicantDistrictId', 'applicantTalukId', 'applicantVillageId',
+          'applicantDistrict', 'applicantTaluk', 'applicantVillage',
+          'applicantDistrictTa', 'applicantTalukTa', 'applicantVillageTa',
+          'applicantAddress', 'applicantAddressTa', 'applicantPinCode',
+          'financialYear', 'seasonName', 'seasonNameTa', 'cropName', 'cropNameTa', 'landDetails', 'guarantorIds',
+          'guarantorSummaries', 'totalEligibleArea', 'areaUnit', 'scaleOfFinanceId',
+          'scaleOfFinanceRate', 'calculationBreakdown', 'calculatedEligibleAmount',
+          'requestedLoanAmount', 'loanPurpose', 'remarks', 'status', 'rejectionReason',
+          'verifiedBy', 'verifiedAt', 'approvedAmount', 'sanctionedAmount',
+          'approvalDate', 'sanctionDate', 'approvingOfficer', 'sanctionOrderNumber',
+          'loanAccountNumber', 'loanPeriodMonths', 'renewalDate', 'interestRate',
+          'isDemoData', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'
+        ])
+        && isReqString(data, 'applicationNumber', 1, 50)
+        && isReqString(data, 'applicationDate', 1, 20)
+        && isValidId(data.memberId)
+        && isReqString(data, 'memberNumber', 1, 40)
+        && isOptString(data, 'memberName', 150)
+        && isOptString(data, 'memberNameTa', 200)
+        && (isReqString(data, 'memberName', 1, 150) || isReqString(data, 'memberNameTa', 1, 200))
+        && isOptString(data, 'applicantStateName', 80)
+        && isOptString(data, 'applicantDistrictId', 64)
+        && isOptString(data, 'applicantTalukId', 64)
+        && isOptString(data, 'applicantVillageId', 64)
+        && isOptString(data, 'applicantDistrict', 120)
+        && isOptString(data, 'applicantTaluk', 120)
+        && isOptString(data, 'applicantVillage', 160)
+        && isOptString(data, 'applicantDistrictTa', 180)
+        && isOptString(data, 'applicantTalukTa', 180)
+        && isOptString(data, 'applicantVillageTa', 220)
+        && isOptString(data, 'applicantAddress', 300)
+        && isOptString(data, 'applicantAddressTa', 350)
+        && isOptString(data, 'applicantPinCode', 10)
+        && isReqString(data, 'financialYear', 4, 20)
+        && isReqString(data, 'seasonName', 1, 80)
+        && isOptString(data, 'seasonNameTa', 120)
+        && isReqString(data, 'cropName', 1, 120)
+        && isOptString(data, 'cropNameTa', 160)
+        && (!('landDetails' in data) || (data.landDetails is list && data.landDetails.size() <= 200))
+        && (!('guarantorIds' in data) || (data.guarantorIds is list && data.guarantorIds.size() <= 10 && (data.guarantorIds.size() == 0 || data.guarantorIds[0] is string)))
+        && (!('guarantorSummaries' in data) || (data.guarantorSummaries is list && data.guarantorSummaries.size() <= 10))
+        && isOptNumber(data, 'totalEligibleArea')
+        && (!('areaUnit' in data) || data.areaUnit in ['Acre', 'Hectare', 'Cent'])
+        && isOptString(data, 'scaleOfFinanceId', 128)
+        && isOptNumber(data, 'scaleOfFinanceRate')
+        && (!('calculationBreakdown' in data) || data.calculationBreakdown is map)
+        && data.calculatedEligibleAmount is number && data.calculatedEligibleAmount >= 0
+        && data.requestedLoanAmount is number && data.requestedLoanAmount > 0
+        && isOptString(data, 'loanPurpose', 200)
+        && isOptString(data, 'remarks', 500)
+        && data.status in ['Draft', 'Submitted', 'Under Verification', 'Approved', 'Rejected', 'Sanctioned', 'Issued', 'Cancelled']
+        && isOptString(data, 'rejectionReason', 400)
+        && isOptString(data, 'verifiedBy', 150)
+        && isOptString(data, 'verifiedAt', 60)
+        && isOptNumber(data, 'approvedAmount')
+        && isOptNumber(data, 'sanctionedAmount')
+        && isOptString(data, 'approvalDate', 20)
+        && isOptString(data, 'sanctionDate', 20)
+        && isOptString(data, 'approvingOfficer', 150)
+        && isOptString(data, 'sanctionOrderNumber', 60)
+        && isOptString(data, 'loanAccountNumber', 60)
+        && isOptNumber(data, 'loanPeriodMonths')
+        && isOptString(data, 'renewalDate', 20)
+        && isOptNumber(data, 'interestRate')
+        && isOptBool(data, 'isDemoData')
+        && isReqString(data, 'createdAt', 1, 60)
+        && isReqString(data, 'updatedAt', 1, 60)
+        && isOptString(data, 'createdBy', 128)
+        && isOptString(data, 'updatedBy', 128);
+    }
+
+    function isValidLoanSanction(data) {
+      return data.keys().hasAll([
+          'applicationId', 'applicationNumber', 'memberId', 'sanctionedAmount',
+          'sanctionDate', 'sanctionOrderNumber', 'loanAccountNumber', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'applicationId', 'applicationNumber', 'memberId', 'memberNumber', 'memberName', 'memberNameTa',
+          'financialYear', 'seasonName', 'seasonNameTa', 'cropName', 'cropNameTa', 'recommendedAmount', 'approvedAmount',
+          'sanctionedAmount', 'approvalDate', 'sanctionDate', 'approvingOfficer',
+          'sanctionOrderNumber', 'loanAccountNumber', 'loanPeriodMonths', 'renewalDate',
+          'interestRate', 'remarks', 'status', 'isDemoData',
+          'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && isValidId(data.applicationId)
+        && isReqString(data, 'applicationNumber', 1, 50)
+        && isValidId(data.memberId)
+        && isOptString(data, 'memberNumber', 40)
+        && isOptString(data, 'memberName', 150)
+        && isOptString(data, 'memberNameTa', 200)
+        && isOptString(data, 'financialYear', 20)
+        && isOptString(data, 'seasonName', 80)
+        && isOptString(data, 'seasonNameTa', 120)
+        && isOptString(data, 'cropName', 120)
+        && isOptString(data, 'cropNameTa', 160)
+        && isOptNumber(data, 'recommendedAmount')
+        && isOptNumber(data, 'approvedAmount')
+        && data.sanctionedAmount is number && data.sanctionedAmount > 0
+        && isOptString(data, 'approvalDate', 20)
+        && isReqString(data, 'sanctionDate', 1, 20)
+        && isOptString(data, 'approvingOfficer', 150)
+        && isReqString(data, 'sanctionOrderNumber', 1, 60)
+        && isReqString(data, 'loanAccountNumber', 1, 60)
+        && isOptNumber(data, 'loanPeriodMonths')
+        && isOptString(data, 'renewalDate', 20)
+        && isOptNumber(data, 'interestRate')
+        && isOptString(data, 'remarks', 500)
+        && data.status in ['Sanctioned', 'Issued', 'Cancelled']
+        && isOptBool(data, 'isDemoData')
+        && isReqString(data, 'createdAt', 1, 60)
+        && isReqString(data, 'updatedAt', 1, 60)
+        && isOptString(data, 'createdBy', 128);
+    }
+
+    function isValidLoanIssue(data) {
+      return data.keys().hasAll([
+          'sanctionId', 'applicationId', 'loanAccountNumber', 'memberId',
+          'sanctionedAmount', 'issuedAmount', 'issueDate', 'paymentMode',
+          'loanStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sanctionId', 'applicationId', 'applicationNumber', 'loanAccountNumber',
+          'memberId', 'memberNumber', 'memberName', 'memberNameTa', 'sanctionedAmount', 'issuedAmount',
+          'issueDate', 'renewalDate', 'dccbAccountNumber', 'paymentMode',
+          'transactionReference', 'financialYear', 'seasonName', 'seasonNameTa', 'cropName', 'cropNameTa',
+          'loanStatus', 'remarks', 'isDemoData', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && isValidId(data.sanctionId)
+        && isValidId(data.applicationId)
+        && isOptString(data, 'applicationNumber', 50)
+        && isReqString(data, 'loanAccountNumber', 1, 60)
+        && isValidId(data.memberId)
+        && isOptString(data, 'memberNumber', 40)
+        && isOptString(data, 'memberName', 150)
+        && isOptString(data, 'memberNameTa', 200)
+        && data.sanctionedAmount is number && data.sanctionedAmount > 0
+        && data.issuedAmount is number && data.issuedAmount > 0 && data.issuedAmount <= data.sanctionedAmount
+        && isReqString(data, 'issueDate', 1, 20)
+        && isOptString(data, 'renewalDate', 20)
+        && isOptString(data, 'dccbAccountNumber', 40)
+        && data.paymentMode in ['DCCB Account Transfer', 'NEFT / RTGS', 'Cheque', 'Cash Voucher']
+        && isOptString(data, 'transactionReference', 80)
+        && isOptString(data, 'financialYear', 20)
+        && isOptString(data, 'seasonName', 80)
+        && isOptString(data, 'seasonNameTa', 120)
+        && isOptString(data, 'cropName', 120)
+        && isOptString(data, 'cropNameTa', 160)
+        && data.loanStatus in ['Active', 'Renewed', 'Closed', 'Cancelled']
+        && isOptString(data, 'remarks', 500)
+        && isOptBool(data, 'isDemoData')
+        && isReqString(data, 'createdAt', 1, 60)
+        && isReqString(data, 'updatedAt', 1, 60)
+        && isOptString(data, 'createdBy', 128);
+    }
+
+    function isValidLoanRenewal(data) {
+      return data.keys().hasAll([
+          'issueId', 'loanAccountNumber', 'memberId', 'financialYear',
+          'newRenewalDate', 'renewalApplicationDate', 'renewedAmount', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'issueId', 'sanctionId', 'applicationId', 'loanAccountNumber',
+          'memberId', 'memberNumber', 'memberName', 'memberNameTa', 'financialYear',
+          'previousRenewalDate', 'newRenewalDate', 'renewalApplicationDate',
+          'renewalApprovalDate', 'renewedAmount', 'status', 'approvingOfficer',
+          'remarks', 'createdAt', 'createdBy'
+        ])
+        && isValidId(data.issueId)
+        && isOptString(data, 'sanctionId', 128)
+        && isOptString(data, 'applicationId', 128)
+        && isReqString(data, 'loanAccountNumber', 1, 60)
+        && isValidId(data.memberId)
+        && isOptString(data, 'memberNumber', 40)
+        && isOptString(data, 'memberName', 150)
+        && isOptString(data, 'memberNameTa', 200)
+        && isReqString(data, 'financialYear', 4, 20)
+        && isOptString(data, 'previousRenewalDate', 20)
+        && isReqString(data, 'newRenewalDate', 1, 20)
+        && isReqString(data, 'renewalApplicationDate', 1, 20)
+        && isOptString(data, 'renewalApprovalDate', 20)
+        && data.renewedAmount is number && data.renewedAmount > 0
+        && data.status in ['Applied', 'Approved', 'Cancelled']
+        && isOptString(data, 'approvingOfficer', 150)
+        && isOptString(data, 'remarks', 500)
+        && isReqString(data, 'createdAt', 1, 60)
+        && isOptString(data, 'createdBy', 128);
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['action', 'module', 'recordId', 'performedByUid', 'performedByEmail', 'createdAt'])
+        && data.keys().hasOnly([
+          'action', 'operationType', 'module', 'collectionName', 'recordId',
+          'recordLabel', 'details', 'changedFields', 'changesSummary', 'severity',
+          'performedByUid', 'performedByEmail', 'performedByName', 'performedByRole', 'createdAt'
+        ])
+        && isReqString(data, 'action', 1, 80)
+        && (!('operationType' in data) || data.operationType in ['CREATE', 'UPDATE', 'DELETE', 'STATUS_CHANGE', 'APPROVAL', 'SETTINGS_UPDATE', 'BULK_IMPORT', 'ACCESS'])
+        && isReqString(data, 'module', 1, 80)
+        && isOptString(data, 'collectionName', 80)
+        && isReqString(data, 'recordId', 1, 128)
+        && isOptString(data, 'recordLabel', 200)
+        && isOptString(data, 'details', 1000)
+        && (!('changedFields' in data) || (data.changedFields is list && data.changedFields.size() <= 40 && (data.changedFields.size() == 0 || data.changedFields[0] is string)))
+        && isOptString(data, 'changesSummary', 1500)
+        && (!('severity' in data) || data.severity in ['info', 'sensitive', 'critical'])
+        && data.performedByUid == request.auth.uid
+        && isReqString(data, 'performedByEmail', 3, 200)
+        && isOptString(data, 'performedByName', 150)
+        && isOptString(data, 'performedByRole', 40)
+        && isReqString(data, 'createdAt', 1, 60);
+    }
+
+    function isValidBackupHistory(data) {
+      return data.keys().hasAll(['fileName', 'backupType', 'totalRecords', 'createdAt', 'createdBy'])
+        && data.keys().hasOnly(['fileName', 'backupType', 'totalRecords', 'createdAt', 'createdBy', 'createdByEmail'])
+        && isReqString(data, 'fileName', 1, 200)
+        && data.backupType in ['Export', 'Restore']
+        && data.totalRecords is number && data.totalRecords >= 0
+        && isReqString(data, 'createdAt', 1, 60)
+        && data.createdBy == request.auth.uid
+        && isOptString(data, 'createdByEmail', 200);
+    }
+
+    function isValidLoanApplicationDocument(data) {
+      return data.keys().hasAll([
+          'applicationId', 'memberId', 'documentCategory', 'fileName',
+          'mimeType', 'fileSizeBytes', 'uploadedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'applicationId', 'applicationNumber', 'memberId', 'memberNumber',
+          'memberName', 'memberNameTa', 'documentCategory', 'fileName', 'mimeType',
+          'fileSizeBytes', 'remarks', 'uploadedByUid', 'uploadedByName',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.applicationId)
+        && isOptString(data, 'applicationNumber', 50)
+        && isValidId(data.memberId)
+        && isOptString(data, 'memberNumber', 40)
+        && isOptString(data, 'memberName', 150)
+        && isOptString(data, 'memberNameTa', 200)
+        && data.documentCategory in [
+          'Land Record (Patta / Chitta)',
+          'ID Proof (Aadhaar / PAN / Voter ID)',
+          'Signed KCC Application Form',
+          'Cultivation / Adangal Proof',
+          'Guarantor Identity / Consent',
+          'DCCB Bank Passbook',
+          'Other Supporting Document'
+        ]
+        && isReqString(data, 'fileName', 1, 200)
+        && data.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+        && data.fileSizeBytes is number && data.fileSizeBytes > 0 && data.fileSizeBytes <= 950000
+        && isOptString(data, 'remarks', 500)
+        && isReqString(data, 'uploadedByUid', 1, 128)
+        && isOptString(data, 'uploadedByName', 150)
+        && isReqString(data, 'createdAt', 1, 60)
+        && isReqString(data, 'updatedAt', 1, 60);
+    }
+
+    function isValidLoanApplicationDocContent(data) {
+      return data.keys().hasAll(['dataUrl', 'mimeType', 'createdAt'])
+        && data.keys().hasOnly(['dataUrl', 'mimeType', 'createdAt'])
+        && data.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+        && data.dataUrl is string
+        && data.dataUrl.size() >= 20
+        && data.dataUrl.size() <= 920000
+        && data.dataUrl.matches('^data:(image/(jpeg|png|webp)|application/pdf);base64,[A-Za-z0-9+/=]+$')
+        && isReqString(data, 'createdAt', 1, 60);
+    }
+
+    function isValidLoanApplicationLandDetail(data) {
+      return data.keys().hasAll([
+          'applicationId', 'memberId', 'landRecordId', 'surveyNumber',
+          'pattaNumber', 'village', 'eligibleArea', 'areaUnit',
+          'convertedAreaInSofUnit', 'lineEligibleAmount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'applicationId', 'applicationNumber', 'memberId', 'memberNumber', 'memberName', 'memberNameTa',
+          'financialYear', 'landRecordId', 'cultivationId', 'surveyNumber', 'subdivisionNumber',
+          'pattaNumber', 'stateName', 'villageId', 'talukId', 'districtId',
+          'villageNameTa', 'talukNameTa', 'districtNameTa', 'village', 'taluk', 'district',
+          'totalLandExtent', 'extentUnit', 'cultivableArea',
+          'cropName', 'cropNameTa', 'seasonName', 'seasonNameTa', 'cultivatedArea', 'eligibleArea', 'areaUnit',
+          'convertedAreaInSofUnit', 'scaleOfFinanceId', 'scaleOfFinanceUnit',
+          'scaleOfFinanceRate', 'lineEligibleAmount', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.applicationId)
+        && isOptString(data, 'applicationNumber', 50)
+        && isValidId(data.memberId)
+        && isOptString(data, 'memberNumber', 40)
+        && isOptString(data, 'memberName', 150)
+        && isOptString(data, 'memberNameTa', 200)
+        && isOptString(data, 'financialYear', 20)
+        && isValidId(data.landRecordId)
+        && isOptString(data, 'cultivationId', 128)
+        && isReqString(data, 'surveyNumber', 1, 60)
+        && isOptString(data, 'subdivisionNumber', 40)
+        && isReqString(data, 'pattaNumber', 1, 60)
+        && isOptString(data, 'stateName', 80)
+        && isOptString(data, 'villageId', 64)
+        && isOptString(data, 'talukId', 64)
+        && isOptString(data, 'districtId', 64)
+        && isOptString(data, 'villageNameTa', 220)
+        && isOptString(data, 'talukNameTa', 180)
+        && isOptString(data, 'districtNameTa', 180)
+        && isReqString(data, 'village', 1, 160)
+        && isOptString(data, 'taluk', 120)
+        && isOptString(data, 'district', 120)
+        && isOptNumber(data, 'totalLandExtent')
+        && (!('extentUnit' in data) || data.extentUnit in ['Acre', 'Hectare', 'Cent'])
+        && isOptNumber(data, 'cultivableArea')
+        && isOptString(data, 'cropName', 120)
+        && isOptString(data, 'cropNameTa', 160)
+        && isOptString(data, 'seasonName', 80)
+        && isOptString(data, 'seasonNameTa', 120)
+        && isOptNumber(data, 'cultivatedArea')
+        && data.eligibleArea is number && data.eligibleArea >= 0
+        && data.areaUnit in ['Acre', 'Hectare', 'Cent']
+        && data.convertedAreaInSofUnit is number && data.convertedAreaInSofUnit >= 0
+        && isOptString(data, 'scaleOfFinanceId', 128)
+        && (!('scaleOfFinanceUnit' in data) || data.scaleOfFinanceUnit in ['Acre', 'Hectare', 'Cent'])
+        && isOptNumber(data, 'scaleOfFinanceRate')
+        && data.lineEligibleAmount is number && data.lineEligibleAmount >= 0
+        && isReqString(data, 'createdAt', 1, 60)
+        && isReqString(data, 'updatedAt', 1, 60);
+    }
+
+    // ---------------------------------------------------------
+    // Collection Security Rules
+    // ---------------------------------------------------------
+
+    // 1. Users Collection
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerifiedEmail() && (request.auth.uid == userId || isAdmin());
+      allow list: if isVerifiedEmail() && (isAdmin() || resource.data.uid == request.auth.uid);
+      allow create: if isValidId(userId) && isVerifiedEmail() && isValidUserProfile(incoming()) && (
+        isAdmin() ||
+        (request.auth.uid == userId && incoming().uid == request.auth.uid && (
+          (isBootstrapAdmin() && incoming().role == 'admin' && incoming().status == 'active') ||
+          matchesActiveInvite(incoming()) ||
+          (!isBootstrapAdmin() && incoming().role == 'pending' && incoming().status == 'inactive')
+        ))
+      );
+      allow update: if isValidId(userId) && isVerifiedEmail() && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (request.auth.uid == userId
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'preferredLanguage', 'preferredTypingMode',
+              'preferredNameDisplay', 'preferredReportLanguage', 'updatedAt'
+            ]))
+        );
+      allow delete: if false;
+    }
+
+    // 2. Staff Invites (Pre-authorized accounts created by Admin)
+    match /staffInvites/{inviteId} {
+      allow get: if isValidId(inviteId) && isVerifiedEmail() && (isAdmin() || resource.data.email == request.auth.token.email);
+      allow list: if isVerifiedEmail() && (isAdmin() || resource.data.email == request.auth.token.email);
+      allow create: if isValidId(inviteId) && isAdmin() && isValidStaffInvite(incoming());
+      allow update: if isValidId(inviteId) && isAdmin() && isValidStaffInvite(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(inviteId) && isAdmin();
+    }
+
+    // 3. Society Settings
+    match /societySettings/{settingId} {
+      allow get: if isValidId(settingId) && isActiveStaffOrAdmin();
+      allow list: if isVerifiedEmail() && isActiveStaffOrAdmin() && resource.data.societyCode != null;
+      allow create: if isValidId(settingId) && isAdmin() && isValidSocietySettings(incoming());
+      allow update: if isValidId(settingId) && isValidSocietySettings(incoming()) && (
+        isAdmin() ||
+        (isActiveStaffOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['nextLoanSequence', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if false;
+    }
+
+    // 4. Crops Master
+    match /crops/{cropId} {
+      allow get: if isValidId(cropId) && isActiveStaffOrAdmin();
+      allow list: if isVerifiedEmail() && isActiveStaffOrAdmin() && resource.data.cropCode != null;
+      allow create: if isValidId(cropId) && isAdmin() && isValidCrop(incoming());
+      allow update: if isValidId(cropId) && isAdmin() && isValidCrop(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(cropId) && isAdmin();
+    }
+
+    // 5. Seasons Master
+    match /seasons/{seasonId} {
+      allow get: if isValidId(seasonId) && isActiveStaffOrAdmin();
+      allow list: if isVerifiedEmail() && isActiveStaffOrAdmin() && resource.data.seasonCode != null;
+      allow create: if isValidId(seasonId) && isAdmin() && isValidSeason(incoming());
+      allow update: if isValidId(seasonId) && isAdmin() && isValidSeason(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(seasonId) && isAdmin();
+    }
+
+    // 6. Member Master (Contains PII - restricted to active staff & admin)
+    match /members/{memberId} {
+      allow get: if isValidId(memberId) && isActiveStaffOrAdmin();
+      allow list: if isVerifiedEmail() && isActiveStaffOrAdmin() && resource.data.memberNumber != null;
+      allow create: if isValidId(memberId) && isActiveStaffOrAdmin() && isValidMember(incoming());
+      allow update: if isValidId(memberId) && isActiveStaffOrAdmin() && isValidMember(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().memberNumber == existing().memberNumber;
+      allow delete: if isValidId(memberId) && isAdmin();
+    }
+
+    // 7. Land Records
+    match /landRecords/{landId} {
+      allow get: if isValidId(landId) && isActiveStaffOrAdmin();
+      allow list: if isVerifiedEmail() && isActiveStaffOrAdmin() && resource.data.memberId != null;
+      allow create: if isValidId(landId) && isActiveStaffOrAdmin() && isValidLandRecord(incoming())
+        && exists(/databases/$(database)/documents/members/$(incoming().memberId));
+      allow update: if isValidId(landId) && isActiveStaffOrAdmin() && isValidLandRecord(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().memberId == existing().memberId;
+      allow delete: if isValidId(landId) && isAdmin();
+    }
+
+    // 8. Cultivation Records
+    match /cultivationRecords/{cultivationId} {
+      allow get: if isValidId(cultivationId) && isActiveStaffOrAdmin();
+      allow list: if isVerifiedEmail() && isActiveStaffOrAdmin() && resource.data.memberId != null;
+      allow create: if isValidId(cultivationId) && isActiveStaffOrAdmin() && isValidCultivationRecord(incoming())
+        && exists(/databases/$(database)/documents/members/$(incoming().memberId))
+        && exists(/databases/$(database)/documents/landRecords/$(incoming().landRecordId));
+      allow update: if isValidId(cultivationId) && isActiveStaffOrAdmin() && isValidCultivationRecord(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().memberId == existing().memberId
+        && incoming().landRecordId == existing().landRecordId;
+      allow delete: if isValidId(cultivationId) && isAdmin();
+    }
+
+    // 9. Scale of Finance Master
+    match /scaleOfFinance/{sofId} {
+      allow get: if isValidId(sofId) && isActiveStaffOrAdmin();
+      allow list: if isVerifiedEmail() && isActiveStaffOrAdmin() && resource.data.cropName != null;
+      allow create: if isValidId(sofId) && canManageScaleOfFinance() && isValidScaleOfFinance(incoming());
+      allow update: if isValidId(sofId) && canManageScaleOfFinance() && isValidScaleOfFinance(incoming())
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(sofId) && isAdmin();
+    }
+
+    // 10. Guarantors Master (Contains PII - restricted to active staff & admin)
+    match /guarantors/{guarantorId} {
+      allow get: if isValidId(guarantorId) && isActiveStaffOrAdmin();
+      allow list: if isVerifiedEmail() && isActiveStaffOrAdmin() && resource.data.guarantorNumber != null;
+      allow create: if isValidId(guarantorId) && isActiveStaffOrAdmin() && isValidGuarantor(incoming());
+      allow update: if isValidId(guarantorId) && isActiveStaffOrAdmin() && isValidGuarantor(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().guarantorNumber == existing().guarantorNumber;
+      allow delete: if isValidId(guarantorId) && isAdmin();
+    }
+
+    // 11. KCC Loan Applications
+    match /loanApplications/{applicationId} {
+      allow get: if isValidId(applicationId) && isActiveStaffOrAdmin();
+      allow list: if isVerifiedEmail() && isActiveStaffOrAdmin() && resource.data.applicationNumber != null;
+      allow create: if isValidId(applicationId) && isActiveStaffOrAdmin() && isValidLoanApplication(incoming())
+        && exists(/databases/$(database)/documents/members/$(incoming().memberId));
+      allow update: if isValidId(applicationId) && isActiveStaffOrAdmin() && isValidLoanApplication(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().applicationNumber == existing().applicationNumber
+        && incoming().memberId == existing().memberId
+        && (
+          isAdmin() ||
+          (existing().status in ['Draft', 'Submitted', 'Under Verification'] && incoming().status in ['Draft', 'Submitted', 'Under Verification', 'Cancelled']) ||
+          (existing().status in ['Submitted', 'Under Verification'] && canApproveLoans() && incoming().status in ['Approved', 'Rejected']) ||
+          (existing().status == 'Approved' && canSanctionLoans() && incoming().status == 'Sanctioned') ||
+          (existing().status == 'Sanctioned' && canIssueLoans() && incoming().status == 'Issued')
+        );
+      allow delete: if isValidId(applicationId) && isAdmin() && existing().status == 'Draft';
+    }
+
+    // 12. Loan Sanctions (Financial record - no permanent delete)
+    match /loanSanctions/{sanctionId} {
+      allow get: if isValidId(sanctionId) && isActiveStaffOrAdmin();
+      allow list: if isVerifiedEmail() && isActiveStaffOrAdmin() && resource.data.sanctionOrderNumber != null;
+      allow create: if isValidId(sanctionId) && canSanctionLoans() && isValidLoanSanction(incoming())
+        && exists(/databases/$(database)/documents/loanApplications/$(incoming().applicationId))
+        && exists(/databases/$(database)/documents/members/$(incoming().memberId));
+      allow update: if isValidId(sanctionId) && isValidLoanSanction(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().applicationId == existing().applicationId
+        && (
+          isAdmin() ||
+          (canIssueLoans() && existing().status == 'Sanctioned' && incoming().status == 'Issued'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // 13. Loan Issues (Financial record - no permanent delete)
+    match /loanIssues/{issueId} {
+      allow get: if isValidId(issueId) && isActiveStaffOrAdmin();
+      allow list: if isVerifiedEmail() && isActiveStaffOrAdmin() && resource.data.loanAccountNumber != null;
+      allow create: if isValidId(issueId) && canIssueLoans() && isValidLoanIssue(incoming())
+        && exists(/databases/$(database)/documents/loanSanctions/$(incoming().sanctionId))
+        && exists(/databases/$(database)/documents/loanApplications/$(incoming().applicationId))
+        && exists(/databases/$(database)/documents/members/$(incoming().memberId));
+      allow update: if isValidId(issueId) && isValidLoanIssue(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().sanctionId == existing().sanctionId
+        && (
+          isAdmin() ||
+          (isActiveStaffOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['renewalDate', 'loanStatus', 'remarks', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // 14. Loan Renewals (Immutable history)
+    match /loanRenewals/{renewalId} {
+      allow get: if isValidId(renewalId) && isActiveStaffOrAdmin();
+      allow list: if isVerifiedEmail() && isActiveStaffOrAdmin() && resource.data.issueId != null;
+      allow create: if isValidId(renewalId) && isActiveStaffOrAdmin() && isValidLoanRenewal(incoming())
+        && exists(/databases/$(database)/documents/loanIssues/$(incoming().issueId))
+        && exists(/databases/$(database)/documents/members/$(incoming().memberId));
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // 15. Audit Logs (Append-only)
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isActiveStaffOrAdmin();
+      allow list: if isVerifiedEmail() && isActiveStaffOrAdmin() && resource.data.performedByUid != null;
+      allow create: if isValidId(logId) && isActiveStaffOrAdmin() && isValidAuditLog(incoming());
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // 16. Backup History (Admin only)
+    match /backupHistory/{backupId} {
+      allow get: if isValidId(backupId) && isAdmin();
+      allow list: if isVerifiedEmail() && isAdmin() && resource.data.backupType != null;
+      allow create: if isValidId(backupId) && isAdmin() && isValidBackupHistory(incoming());
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // 17. KCC Loan Application Supporting Documents (Metadata)
+    match /loanApplicationDocuments/{docId} {
+      allow get: if isValidId(docId) && isActiveStaffOrAdmin();
+      allow list: if isVerifiedEmail() && isActiveStaffOrAdmin() && resource.data.applicationId != null;
+      allow create: if isValidId(docId) && isActiveStaffOrAdmin()
+        && isValidLoanApplicationDocument(incoming())
+        && incoming().uploadedByUid == request.auth.uid
+        && exists(/databases/$(database)/documents/loanApplications/$(incoming().applicationId));
+      allow update: if isValidId(docId) && isActiveStaffOrAdmin()
+        && isValidLoanApplicationDocument(incoming())
+        && incoming().applicationId == existing().applicationId
+        && incoming().memberId == existing().memberId
+        && incoming().uploadedByUid == existing().uploadedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['documentCategory', 'remarks', 'updatedAt']);
+      allow delete: if isValidId(docId) && isActiveStaffOrAdmin() && (
+        isAdmin() ||
+        get(/databases/$(database)/documents/loanApplications/$(existing().applicationId)).data.status in ['Draft', 'Submitted', 'Under Verification']
+      );
+
+      match /content/{contentId} {
+        allow get: if isValidId(docId) && isValidId(contentId) && isActiveStaffOrAdmin()
+          && exists(/databases/$(database)/documents/loanApplicationDocuments/$(docId));
+        allow list: if false;
+        allow create: if isValidId(docId) && contentId == 'file' && isActiveStaffOrAdmin()
+          && isValidLoanApplicationDocContent(incoming())
+          && exists(/databases/$(database)/documents/loanApplicationDocuments/$(docId));
+        allow update: if false;
+        allow delete: if isValidId(docId) && contentId == 'file' && isActiveStaffOrAdmin() && (
+          isAdmin() ||
+          !exists(/databases/$(database)/documents/loanApplicationDocuments/$(docId)) ||
+          get(/databases/$(database)/documents/loanApplications/$(get(/databases/$(database)/documents/loanApplicationDocuments/$(docId)).data.applicationId)).data.status in ['Draft', 'Submitted', 'Under Verification']
+        );
+      }
+    }
+
+    // 18. KCC Loan Application Land & Cultivation Line Items (Unlimited Survey Records)
+    match /loanApplicationLandDetails/{detailId} {
+      allow get: if isValidId(detailId) && isActiveStaffOrAdmin();
+      allow list: if isVerifiedEmail() && isActiveStaffOrAdmin() && resource.data.applicationId != null;
+      allow create: if isValidId(detailId) && isActiveStaffOrAdmin()
+        && isValidLoanApplicationLandDetail(incoming())
+        && exists(/databases/$(database)/documents/loanApplications/$(incoming().applicationId))
+        && exists(/databases/$(database)/documents/members/$(incoming().memberId))
+        && exists(/databases/$(database)/documents/landRecords/$(incoming().landRecordId));
+      allow update: if isValidId(detailId) && isActiveStaffOrAdmin()
+        && isValidLoanApplicationLandDetail(incoming())
+        && incoming().applicationId == existing().applicationId
+        && incoming().memberId == existing().memberId
+        && incoming().landRecordId == existing().landRecordId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/loanApplications/$(existing().applicationId)).data.status in ['Draft', 'Submitted', 'Under Verification']
+        );
+      allow delete: if isValidId(detailId) && isActiveStaffOrAdmin() && (
+        isAdmin() ||
+        get(/databases/$(database)/documents/loanApplications/$(existing().applicationId)).data.status in ['Draft', 'Submitted', 'Under Verification']
+      );
+    }
+  }
+}

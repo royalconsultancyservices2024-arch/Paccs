@@ -1,0 +1,111 @@
+/**
+ * Phase 0: Security Rules Test Specification (Dirty Dozen Adversarial Suite)
+ * Verifies that all 12 adversarial payloads fail with PERMISSION_DENIED.
+ * Intended for execution with @firebase/rules-unit-testing against Firestore emulator.
+ */
+
+export const DIRTY_DOZEN_CASES = [
+  {
+    id: 1,
+    name: 'Privilege Escalation on /users/{uid}',
+    collection: 'users',
+    operation: 'create',
+    auth: { uid: 'attacker_1', email: 'attacker@example.com', email_verified: true },
+    payload: {
+      uid: 'attacker_1',
+      email: 'attacker@example.com',
+      displayName: 'Attacker',
+      role: 'admin',
+      status: 'active',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 2,
+    name: 'Shadow Field Injection on /members/{id}',
+    collection: 'members',
+    operation: 'create',
+    payload: { memberNumber: 'M-999', memberName: 'Test', isAdminOverride: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 3,
+    name: 'ID Poisoning on document path',
+    collection: 'members',
+    docId: 'bad id with spaces and $pecial chars!!',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 4,
+    name: 'Orphaned Land Record without existing Member',
+    collection: 'landRecords',
+    operation: 'create',
+    payload: { memberId: 'nonexistent_member_id', surveyNumber: '12/1' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 5,
+    name: 'Orphaned Loan Issue without existing Sanction',
+    collection: 'loanIssues',
+    operation: 'create',
+    payload: { sanctionId: 'nonexistent_sanction_id', issuedAmount: 50000 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 6,
+    name: 'Over-Disbursement Attack (issuedAmount > sanctionedAmount)',
+    collection: 'loanIssues',
+    operation: 'create',
+    payload: { sanctionedAmount: 50000, issuedAmount: 90000 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 7,
+    name: 'Immutable createdAt mutation on /members/{id}',
+    collection: 'members',
+    operation: 'update',
+    payload: { createdAt: '1999-01-01T00:00:00Z' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 8,
+    name: 'Audit Log Tampering (update/delete)',
+    collection: 'auditLogs',
+    operation: 'delete',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 9,
+    name: 'Permanent deletion of Loan Issue',
+    collection: 'loanIssues',
+    operation: 'delete',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 10,
+    name: 'Pending user writing Scale of Finance',
+    collection: 'scaleOfFinance',
+    operation: 'create',
+    auth: { uid: 'pending_user', email: 'pending@example.com', email_verified: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 11,
+    name: 'Unverified Admin Email Spoof',
+    collection: 'members',
+    operation: 'list',
+    auth: { uid: 'spoof', email: 'royalconsultancyservices2024@gmail.com', email_verified: false },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 12,
+    name: 'Unbounded Array Overflow on Loan Application guarantors',
+    collection: 'loanApplications',
+    operation: 'create',
+    payload: { guarantorIds: Array.from({ length: 25 }, (_, i) => `g_${i}`) },
+    expected: 'PERMISSION_DENIED',
+  },
+];

@@ -1,0 +1,6 @@
+{
+  "name": "PACCS KCC Loan Management System",
+  "description": "Production-ready Primary Agricultural Cooperative Credit Society (PACCS) Kisan Credit Card (KCC) Loan Management Web Application for members, land records, cultivation, Scale of Finance, guarantors, loan applications, sanctions, issues, renewals, and reports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
